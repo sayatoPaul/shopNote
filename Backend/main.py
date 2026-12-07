@@ -265,7 +265,7 @@ def get_list_byitem(item_id: int):
     conn.close()
     return {"list_id": list_id[0]}
 
-@app.post('/items')
+@app.post('/items') # доб предмет
 def add_item(list_id: int, name: str):
     if not name or not name.strip(): # проверка имени
         return {"status": "error", "message": "имя предмета не может быть пустым"}
