@@ -1,10 +1,13 @@
 # это бекенд
+from database import Database
+from repositories.user_repository import UserRepository
+from repositories.list_repository import ListRepository
+from repositories.item_repository import ItemRepository
 from fastapi import FastAPI, HTTPException
 import sqlite3
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from database import Database
 
 # Настройки берутся из .env локально и из переменных Amvera в облаке.
 PROJECT_ROOT = Path(__file__).resolve().parents[1] # поднимаемся от файла на ступень выше
@@ -18,52 +21,23 @@ DB_PATH = os.getenv( # мы успешно поднялись к env и отту
 
 app = FastAPI()
 db = Database(DB_PATH)
+users = UserRepository(db)
+lists = ListRepository(db)
+items = ItemRepository(db)
 
 # ИНФО
-# 1) Тут тоже присутсвует необходимая валидация данных, не только со стороны бота. 
+# 1) Тут присутсвует необходимая валидация данных, не только со стороны бота. 
 # 2) Все разделенно на отдельные части.
 
 # ========== создание таблиц (подгрузка для сервера еще)==========
 
-def init_db():
-
-    # таблица всех юзеров
-    db.execute(''' 
-        CREATE TABLE IF NOT EXISTS users (
-        telegram_id INTEGER PRIMARY KEY,
-        joined_at TEXT
-        )
-    ''')
-
-    # таблица всех листов (связан с юзером)
-    db.execute('''
-        CREATE TABLE IF NOT EXISTS lists (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER,
-        name TEXT,
-        created_at TEXT,
-        status INTEGER DEFAULT 0,
-        total_cost INTEGER
-        )
-    ''')
-
-    # таблица всех айтемов (связан с листом)
-    db.execute('''
-        CREATE TABLE IF NOT EXISTS items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        list_id INTEGER,
-        name TEXT,
-        is_bought INTEGER DEFAULT 0
-        )
-    ''')
-
-    print('успешно.')
-
-init_db() # запускать каждый раз в проге
+db.init_db() # запускать каждый раз в проге
 
 # ========== работа с юзером ==========
 
-@app.post('/users') # добавление пользователя в систему
+# создать юзера
+
+@app.post('/users') 
 def add_user(telegram_id: int, joined_at: str):
     if telegram_id <= 0: # проверка на телеграм id
         return {"status": "error", "message": "telegram_id должен быть положительным"}
@@ -72,57 +46,64 @@ def add_user(telegram_id: int, joined_at: str):
         return {"status": "error", "message": "дата регистрации не может быть пустой"}
     
     # проверка есть ли телеграм айди уже или не
-    user = db.fetchone('SELECT telegram_id FROM users WHERE telegram_id = ?', (telegram_id,))
-
+    user = users.get_user(telegram_id)
+    
     if not user: # если нету то добавляем
-        db.execute('INSERT INTO users (telegram_id, joined_at) VALUES (?, ?)', (telegram_id, joined_at))
+        users.add_user(telegram_id, joined_at)
         return {"status": "created"}
     else:
         return {"status": "already_exists"}
 
-@app.get('/users/{telegram_id}') # получить инфу о юзере
-def get_user(telegram_id: int):
-    data = db.fetchone('SELECT * FROM users WHERE telegram_id = ?', (telegram_id,))
+# получить юзера
 
-    if data:
-        return {"data": data} # требуется [0] тк без них отдадим тепл (то есть со скобками и с запятой). возвращаем дату
+@app.get('/users/{telegram_id}') 
+def get_user(telegram_id: int):
+    user_data = users.get_user(telegram_id)
+    if user_data:
+        return {"data": user_data} # требуется [0] тк без них отдадим тепл (то есть со скобками и с запятой). возвращаем дату
     else:
         return {"data": "ошибка!"}
 
-@app.get('/users')
+# получить всех юзеров
+
+@app.get('/users') 
 def get_users():
-    users = db.fetchall('SELECT * FROM users')
-    return users
+    user_data = users.get_all_users()
+    if user_data:
+        return {"data": user_data}
+    else:
+        return {"data": []}
 
-@app.get('/users/{user_id}/lists') # получить все списки зная АЙДИ ЮЗЕРА
+# получить все списки юзера
+
+@app.get('/users/{user_id}/lists') 
 def get_lists(user_id: int):
-    lists = db.fetchall('SELECT * FROM lists WHERE user_id = ?', (user_id,))
-
-    if lists:
-        return lists
+    lists_data = users.get_lists(user_id)
+    
+    if lists_data:
+        return lists_data
     else:
         return []
 
-@app.get('/users/{user_id}/items') # получить все айтемы зная АЙДИ ЮЗЕРА
+# получить все айтемы юзера
+
+@app.get('/users/{user_id}/items')
 def get_user_items(user_id: int):
     # 1. Склеиваем (JOIN) колонку list_id в items с колонкой id в lists
     # 2. ну и тк у нас SELECT мы берем то, где в системе lists по юзер айди совпадает ???
 
-    items = db.fetchall('''
-    SELECT items.*
-    FROM items
-    JOIN lists ON items.list_id = lists.id
-    WHERE lists.user_id = ?
-    ''', (user_id,))
+    items_data = users.get_user_items(user_id)
 
-    if items:
-        return items
+    if items_data:
+        return items_data
     else:
         return []
 
 # ========== работа с листами ==========
 
-@app.post('/lists') # добавить список
+# добавить список
+
+@app.post('/lists') 
 def add_list(user_id: int, name: str, created_at: str, total_cost: int):
     if not name or not name.strip(): # проверка на название списка
         return {"status": "error", "message": "имя списка не может быть пустым"}
@@ -130,70 +111,79 @@ def add_list(user_id: int, name: str, created_at: str, total_cost: int):
     if total_cost < 0: # проверка на стоимость
         return {"status": "error", "message": "чек не может быть отрицательным"}
     
-    db.execute('INSERT INTO lists (user_id, name, created_at, total_cost) VALUES (?, ?, ?, ?)', (user_id, name, created_at, total_cost))
-
-    new_list_id = db.lastrowid()
+    new_list_id = lists.add_list(user_id, name, created_at, total_cost)
     return {"status": "created", "list_id": new_list_id}  
 
-@app.get('/lists/by_id/{id}') # получить имя зная АЙДИ ЛИСТА
+# получить НАЗВАНИЕ зная АЙДИ ЛИСТА
+
+@app.get('/lists/by_id/{id}') 
 def get_list_name(id: int):
-    list_name = db.fetchone('SELECT name FROM lists WHERE id = ?', (id,))
+    list_name = lists.get_list_name(id)
     
     if list_name:
         return {"list_name": list_name[0]}
     else:
         return {"list_id": None}
 
-@app.get('/lists/user_id/{list_id}') # получить юзер айди зная лист
+# получить ЮЗЕР АЙДИ зная ЛИСТ
+
+@app.get('/lists/user_id/{list_id}')
 def get_user_id(list_id: int):
-    user_id = db.fetchone('SELECT user_id FROM lists WHERE id = ?', (list_id,))
+    user_id = lists.get_user_id(list_id)
 
     if user_id:
         return {"user_id": user_id[0]}  # ✅
     else:
         return {"user_id": None}
 
-@app.delete('/lists/{list_id}') # удалить
-def delete_list(list_id: int):
-    db.execute('DELETE FROM items WHERE list_id = ?', (list_id,))
-    db.execute('DELETE FROM lists WHERE id = ?', (list_id,))
+# удалить список
 
+@app.delete('/lists/{list_id}') 
+def delete_list(list_id: int):
+    lists.delete_list(list_id)
     return {"status": "deleted"}
 
-@app.get('/lists/{list_id}/created_at') # взять дату создания
+# взять дату создания
+
+@app.get('/lists/{list_id}/created_at') 
 def created_at_list(list_id: int):
-    created_at = db.fetchone('SELECT created_at FROM lists WHERE id = ?', (list_id,))
+    created_at = lists.created_at_list(list_id)
 
     if created_at:
         return {"created_at": created_at[0]}
     else:
         return {"created_at": "неизвестно"}
 
+# завершить и добавить чек
 
-@app.put('/lists/complete/{list_id}') # завершить и добавить чек
+@app.put('/lists/complete/{list_id}') 
 def complete_list(list_id: int, total_cost: int):
     if total_cost < 0:
         return {"status": "error", "message": "чек не может быть отрицательным"}
-    db.execute('UPDATE lists SET status = 1, total_cost = ? WHERE id = ?', (total_cost, list_id))
-
+    lists.complete_list(list_id, total_cost)
     return {"status": "finished"}
+
+# вычеркнуть все предметы 1 списка 
 
 @app.put('/lists/items/check/{list_id}')
 def check_list(list_id: int):
-    # Просто обновляем все предметы конкретного списка
-    db.execute('UPDATE items SET is_bought = 1 WHERE list_id = ?', (list_id,))
+    lists.check_list(list_id)
     
     return {"status": "checked_all"}
 
 # ========== работа с айтемами ==========
 
-@app.get('/items/{item_id}/list_id') # получить айди листа зная АЙДИ АЙТЕМА (привязанного к листу)
-def get_list_byitem(item_id: int):
-    list_id = db.fetchone('SELECT list_id FROM items WHERE id = ?', (item_id,))
+@app.get('/items/{item_id}/list_id')
 
+# получить АЙДИ ЛИСТА ззная АЙДИ АЙТЕМА (привязанного к листу)
+
+def get_list_byitem(item_id: int):
+    list_id = items.get_list_byitem(item_id)
     return {"list_id": list_id[0]}
 
-@app.post('/items') # доб предмет
+# доб предмет
+
+@app.post('/items')
 def add_item(list_id: int, name: str):
     if not name or not name.strip(): # проверка имени
         return {"status": "error", "message": "имя предмета не может быть пустым"}
@@ -201,39 +191,30 @@ def add_item(list_id: int, name: str):
     if list_id <= 0: # проверка айди
         return {"status": "error", "message": "некорректный list_id"}
     
-    search = db.fetchone('SELECT id FROM lists WHERE id = ?', (list_id,))
-    if not search:
-        return {"status": "error", "message": "список не найден"}
-
-    db.execute('INSERT INTO items (list_id, name) VALUES (?, ?)', (list_id, name)) # is bought безмысленно тк базово там 0
-
+    items.add_item(list_id, name)
     return {"status": "success"}
 
-@app.get('/items') # получить айтемы из списка
-def get_items(list_id: int):
-    items = db.fetchall('SELECT * FROM items WHERE list_id = ?', (list_id,))
+# получить айтемы из списка
 
-    if items:
-        return items
+@app.get('/items') 
+def get_items(list_id: int):
+    items_data = items.get_items(list_id)
+
+    if items_data:
+        return items_data
     else:
         return []
 
-@app.delete('/items/{item_id}') # удалить предмет
-def del_item(item_id: int):
-    db.execute('DELETE FROM items WHERE id = ?', (item_id,))  # ✅
+# удалить предмет
 
+@app.delete('/items/{item_id}') 
+def del_item(item_id: int):
+    items.delete_item(item_id)
     return {"status": "deleted"}
 
-@app.put('/item/check/{item_id}') # меняем значаение is_bought
+# меняем значаение is_bought
+
+@app.put('/item/check/{item_id}') 
 def check_item(item_id: int):
-    current = db.fetchone('SELECT is_bought FROM items WHERE id = ?', (item_id,))
-    # получили что сейчас current
-
-    if current:
-        if current[0] == 0: # тк делаем систему тоггл то если сейчас у нас 0
-            new_status = 1 # то статус меняем на 1
-        else: # если там 1 
-            new_status = 0 # то ставим 0
-        db.execute('UPDATE items SET is_bought = ? WHERE id = ?', (new_status, item_id))
-
-    return {"status": "checked"}  # ✅
+    items.check_item(item_id)
+    return {"status": "checked"}  
